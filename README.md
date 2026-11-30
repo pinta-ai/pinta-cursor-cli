@@ -1,5 +1,7 @@
 # @pinta-ai/pinta-cursor-cli
 
+Masking is done by the Pinta manager. If you point the OTLP endpoint somewhere else without the manager, the original text is sent as-is.
+
 Pinta AI's native hook adapter for Cursor IDE and Cursor CLI.
 
 The adapter receives Cursor `preToolUse` events on stdin, asks the local Pinta
