@@ -1,6 +1,6 @@
 {
   "name": "@pinta-ai/pinta-cursor-cli",
-  "version": "0.1.2-rc.3",
+  "version": "0.1.2-rc.4",
   "description": "Pinta AI guard adapter for Cursor IDE and Cursor CLI hooks",
   "main": "dist/index.js",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -27,7 +27,7 @@
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {
-    "@pinta-ai/core": "0.13.0-rc.4",
+    "@pinta-ai/core": "0.13.0-rc.5",
     "@types/node": "^22.0.0",
     "esbuild": "^0.24.0",
     "typescript": "^5.7.0",
