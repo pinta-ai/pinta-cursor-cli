@@ -1,6 +1,7 @@
 import { loadConfig, type PintaConfig } from "./core/config.js";
 import type { CursorEvent } from "./core/types.js";
 import { handlePreToolUse, writeResponse } from "./handlers/pre-tool-use.js";
+import { readHookInput } from "@pinta-ai/core";
 
 export function parsePayload(raw: string): CursorEvent | null {
   try {
@@ -12,12 +13,10 @@ export function parsePayload(raw: string): CursorEvent | null {
   }
 }
 
+// Long string values are cut while streaming, where the span cuts them
+// anyway, so a huge tool output cannot balloon this process.
 async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString("utf8");
+  return readHookInput(process.stdin);
 }
 
 export async function dispatch(event: CursorEvent, config: PintaConfig): Promise<number> {
