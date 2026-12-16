@@ -17,16 +17,12 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-          registry-url: https://registry.npmjs.org
+          node-version: 22
 
-      # Pinned: npm@latest (12.x) requires node >=22.22, but this job runs node 20.
-      # 11.18.0 supports node ^20.17.0 and still does OIDC trusted publishing.
+      # Trusted publishing requires Node >=22.14 and npm >=11.5.1.
       - run: npm install -g npm@11.18.0
 
-      # NODE_AUTH_TOKEN is scoped to this step only: it authenticates the
-      # GitHub Packages fetch of @pinta-ai/core. Leaking it into the publish
-      # step would make npm send it to npmjs instead of using OIDC.
+      # The GitHub Packages credential for Core is not an npmjs publish token.
       - run: npm ci
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -35,69 +31,79 @@ jobs:
       - run: npm test
       - run: npm run build
 
-      - name: Check version
-        id: check-version
+      - name: Check tag and pack the tested build once
+        id: pack
         run: |
-          PACKAGE_NAME=$(node -p "require('./package.json').name")
-          LOCAL_VERSION=$(node -p "require('./package.json').version")
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          echo "version=$LOCAL_VERSION" >> "$GITHUB_OUTPUT"
-          if [ "$LOCAL_VERSION" != "$TAG_VERSION" ]; then
-            echo "::error::Tag v$TAG_VERSION does not match package.json version $LOCAL_VERSION"
+          VERSION=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::Tag does not match package.json version $VERSION"
             exit 1
           fi
-          REMOTE_VERSION=$(npm view "$PACKAGE_NAME" version 2>/dev/null || echo "0.0.0")
-          if [ "$LOCAL_VERSION" != "$REMOTE_VERSION" ]; then
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+          npm pack --ignore-scripts --json > "$RUNNER_TEMP/pack.json"
+          jq -er '.[0] | "version=\(.version)\ntarball=\(.filename)"' "$RUNNER_TEMP/pack.json" >> "$GITHUB_OUTPUT"
 
-      # --access public is required, not cosmetic: pinta-manager installs
-      # adaptors from unauthenticated registry.npmjs.org tarball URLs listed in
-      # the catalog, so a restricted package would be uninstallable.
-      - name: Publish stable to npm
-        if: steps.check-version.outputs.skip == 'false' && !contains(steps.check-version.outputs.version, '-')
-        run: npm publish --access public
-
-      # Cursor's catalog distribution is a GitHub release tarball. Prereleases
-      # use the same path without creating or moving npm's stable latest tag.
-      - name: Publish prerelease artifact
-        if: contains(steps.check-version.outputs.version, '-')
+      # The catalog and release controller still consume GitHub assets.
+      - name: Publish or verify GitHub release
+        id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          PRERELEASE: ${{ contains(steps.pack.outputs.version, '-') }}
         run: |
-          TARBALL=$(npm pack --silent)
-          gh release create "$GITHUB_REF_NAME" "$TARBALL" \
-            --verify-tag --prerelease \
-            --title "$GITHUB_REF_NAME" \
-            --notes "Stage candidate. Installed only through explicit Pinta catalog approval."
+          META="$RUNNER_TEMP/release.json"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > "$META"; then
+            DIGEST="sha256:$(sha256sum "$TARBALL" | cut -d' ' -f1)"
+            jq -e --arg file "$TARBALL" --arg digest "$DIGEST" --argjson pre "$PRERELEASE" \
+              '.draft == false and .prerelease == $pre and any(.assets[]; .name == $file and .digest == $digest)' \
+              "$META" > /dev/null || {
+                echo "::error::Existing GitHub release does not match this build. Refusing to replace it."
+                exit 1
+              }
+          elif jq -e '(.status | tostring) == "404"' "$META" > /dev/null; then
+            flags=()
+            notes="Stable adapter. Manager installation requires a Pinta catalog entry."
+            if [[ "$PRERELEASE" == true ]]; then
+              flags+=(--prerelease)
+              notes="Stage candidate. Installed only through explicit Pinta catalog approval."
+            fi
+            gh release create "$GITHUB_REF_NAME" "$TARBALL" --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes "$notes" "${flags[@]}"
+          else
+            echo "::error::Could not determine the state of the GitHub release."
+            exit 1
+          fi
+
+      - name: Publish or verify the same tarball on npm
+        id: npm
+        env:
+          CURSOR_NPM_PRERELEASES: ${{ vars.CURSOR_NPM_PRERELEASES }}
+        run: node scripts/publish-npm.mjs "$RUNNER_TEMP/pack.json"
 
       - name: Notify Slack
         if: always()
         env:
           WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          VERSION: ${{ steps.check-version.outputs.version }}
-          SKIP: ${{ steps.check-version.outputs.skip }}
+          VERSION: ${{ steps.pack.outputs.version }}
+          RELEASE_STATUS: ${{ steps.release.outcome }}
+          NPM_STATUS: ${{ steps.npm.outputs.result || steps.npm.outcome }}
           WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
         run: |
           if [ -z "$WEBHOOK_URL" ]; then
             echo "SLACK_WEBHOOK_URL not set; skipping notification" && exit 0
           fi
-          STATUS_TEXT="Success"
-          COLOR="#36a64f"
-          if [ "$JOB_STATUS" != "success" ]; then
-            STATUS_TEXT="Failure"
-            COLOR="#e01e5a"
-          fi
-          PUBLISH_STATE="published"
-          if [ "$SKIP" = "true" ]; then
-            PUBLISH_STATE="skipped (version unchanged)"
-          fi
-          INSTALL_HINT="npm install @pinta-ai/pinta-cursor-cli@$VERSION"
-          if [[ "$VERSION" == *-* ]]; then
-            INSTALL_HINT="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION"
-          fi
-          payload=$(printf '%s' '{"attachments":[{"color":"'"$COLOR"'","title":"@pinta-ai/pinta-cursor-cli publish","text":"'"$STATUS_TEXT"' - publish '"$PUBLISH_STATE"'","fields":[{"title":"Version","value":"'"$VERSION"'","short":true},{"title":"Install","value":"'"$INSTALL_HINT"'","short":false},{"title":"Run","value":"'"$WORKFLOW_URL"'","short":false}]}]}')
+          payload=$(jq -n '{attachments:[{
+            color: (if env.JOB_STATUS == "success" then "#36a64f" else "#e01e5a" end),
+            title: "@pinta-ai/pinta-cursor-cli \(env.GITHUB_REF_NAME)",
+            text: "\(env.JOB_STATUS) | GitHub: \(env.RELEASE_STATUS) | npm: \(env.NPM_STATUS)",
+            fields: [
+              (if env.RELEASE_STATUS == "success" then
+                {title:"Release",value:"\(env.GITHUB_SERVER_URL)/\(env.GITHUB_REPOSITORY)/releases/tag/v\(env.VERSION)"}
+              else empty end),
+              (if env.NPM_STATUS | test("^(published|verified)") then
+                {title:"Install",value:"npm install @pinta-ai/pinta-cursor-cli@\(env.VERSION)"}
+              else empty end),
+              {title:"Run",value:env.WORKFLOW_URL}
+            ]
+          }]}')
           curl -X POST -H 'Content-type: application/json' --data "$payload" "$WEBHOOK_URL"
