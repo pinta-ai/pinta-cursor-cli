@@ -1,10 +1,14 @@
 import os from "node:os";
 import path from "node:path";
+import { readSiteRelay, siteRequested, type SiteRelay } from "./site.js";
 
-export interface PintaConfig {
+export interface HostedConfig {
+  site?: never;
   pluginData: string;
   tracePath: string;
 }
+
+export type PintaConfig = HostedConfig | { site: SiteRelay };
 
 export function pluginDataDir(): string {
   return (
@@ -14,7 +18,12 @@ export function pluginDataDir(): string {
   );
 }
 
-export function loadConfig(): PintaConfig {
+export function loadConfig(siteAtLaunch = false): PintaConfig {
+  const args = process.argv.slice(2);
+  if (siteAtLaunch || siteRequested(args)) {
+    if (args.length !== 1) throw new Error("Missing or ambiguous site launch");
+    return { site: readSiteRelay(args[0]) };
+  }
   const pluginData = pluginDataDir();
   return {
     pluginData,

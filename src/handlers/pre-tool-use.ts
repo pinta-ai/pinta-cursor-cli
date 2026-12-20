@@ -5,6 +5,7 @@ import {
   evaluateGuard,
   type GuardResult,
 } from "../core/guard.js";
+import { evaluateSiteGuard } from "../core/site-transport.js";
 import type { CursorEvent, CursorHookResponse } from "../core/types.js";
 import {
   buildEventPayload,
@@ -15,7 +16,7 @@ import {
 export const DENY_SETTLE_MS = 75;
 
 export interface HandlerDependencies {
-  evaluate: (payload: OtlpPayload) => Promise<GuardResult | null>;
+  evaluate: (payload: OtlpPayload, config: PintaConfig) => Promise<GuardResult | null>;
   send: (payload: OtlpPayload, config: PintaConfig) => Promise<void>;
   defer: (payload: OtlpPayload, config: PintaConfig) => void;
   write: (response: CursorHookResponse) => void;
@@ -23,7 +24,7 @@ export interface HandlerDependencies {
 }
 
 const defaults: HandlerDependencies = {
-  evaluate: evaluateGuard,
+  evaluate: (payload, config) => config.site ? evaluateSiteGuard(payload, config.site) : evaluateGuard(payload),
   send: sendBestEffort,
   defer: deferBestEffort,
   write: writeResponse,
@@ -50,17 +51,42 @@ export async function handlePreToolUse(
 ): Promise<number> {
   const deps = { ...defaults, ...dependencies };
   const payload = buildEventPayload(event, config);
-  const result = await deps.evaluate(payload);
-  attachGuardDecision(payload, result);
+  const result = await deps.evaluate(payload, config);
+  if (config.site) {
+    // Core checks the endpoint synchronously when registering completion metrics.
+    const previous = process.env.PINTA_GUARD_ENDPOINT;
+    try {
+      process.env.PINTA_GUARD_ENDPOINT = `http://127.0.0.1:${config.site.port}/guard/evaluate`;
+      attachGuardDecision(payload, result);
+    } finally {
+      if (previous === undefined) delete process.env.PINTA_GUARD_ENDPOINT;
+      else process.env.PINTA_GUARD_ENDPOINT = previous;
+    }
+  } else {
+    attachGuardDecision(payload, result);
+  }
 
   if (result?.decision === "DENY") {
     deps.write(denyResponse(result));
-    deps.defer(payload, config);
-    await deps.settle(DENY_SETTLE_MS);
+    try {
+      deps.defer(payload, config);
+    } catch {
+      process.stderr.write("[pinta-cursor-cli] denied trace handling failed\n");
+    }
+    try {
+      await deps.settle(DENY_SETTLE_MS);
+    } catch {
+      process.stderr.write("[pinta-cursor-cli] denial settling failed\n");
+    }
     return 2;
   }
 
   deps.write({ permission: "allow" });
-  await deps.send(payload, config);
+  if (config.site && !result) return 0;
+  try {
+    await deps.send(payload, config);
+  } catch {
+    process.stderr.write("[pinta-cursor-cli] trace handling failed\n");
+  }
   return 0;
 }
