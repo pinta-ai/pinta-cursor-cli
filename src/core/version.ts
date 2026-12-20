@@ -1,1 +1,1 @@
-export const ADAPTER_VERSION = "0.1.2-rc.9";
+export const ADAPTER_VERSION = "0.1.2-rc.10";
