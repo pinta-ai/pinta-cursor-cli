@@ -1,8 +1,8 @@
 import { TraceManager as CoreTraceManager } from "@pinta-ai/core";
-import type { PintaConfig } from "./config.js";
+import type { HostedConfig } from "./config.js";
 
 export class TraceManager extends CoreTraceManager {
-  constructor(config: PintaConfig) {
+  constructor(config: HostedConfig) {
     super(config.tracePath);
   }
 }

@@ -29,6 +29,26 @@ configuration to `~/.cursor/pinta-cursor-cli.env`.
 
 The package's hook template is at `hooks/hooks.template.json`.
 
+### Manager-managed on-premises and air-gapped installations
+
+The default and explicit `saas` profiles keep the hosted retry queue. For
+`onprem` or `airgap`, use a compatible Manager and an approved adapter together.
+Manager verifies the `no-retry-v1` capability before registering the hook. A
+deployment variable alone is not a site installation.
+
+The site hook checks the Manager-supplied command, private settings, installation
+marker and live login. It sends only the current event to that local Manager.
+It does not follow redirects, fall back to an inherited exporter, or open, replay
+or delete an adapter retry file. Manager may retry **protected** data it has
+accepted. A rejected or unconfirmed event can be lost; an `allow` response is
+not a delivery receipt. A `deny` response still blocks the action even if the
+Manager handoff is unconfirmed.
+
+Stop both Cursor clients before upgrading or rolling back. Earlier versions can
+leave original input in `failed-spans.jsonl` or replay previous records. Keep
+historical files private for separate review. Do not copy them into another
+installation or run an older hook to drain them.
+
 ## Stage candidates
 
 `0.1.2-pta1010.1` bundles Core `0.11.1-pta1010.1` to distinguish proved Fetch

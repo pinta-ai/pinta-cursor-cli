@@ -88,6 +88,21 @@ describe("handlePreToolUse", () => {
     expect(order).toEqual(["write", "send"]);
   });
 
+  it("still settles after a telemetry error without reversing an emitted denial", async () => {
+    const { deps, responses } = dependencies(DENY);
+    deps.defer = () => { throw new Error("FAKE0"); };
+    const warning = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await handlePreToolUse(EVENT, CONFIG, deps)).toBe(2);
+      expect(responses.map(r => r.permission)).toEqual(["deny"]);
+      expect(deps.settle).toHaveBeenCalledWith(DENY_SETTLE_MS);
+      expect(warning).toHaveBeenCalledOnce();
+      expect(warning.mock.calls[0][0]).not.toContain("FAKE0");
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it("fails open when the guard is unavailable", async () => {
     const { deps, responses } = dependencies(null);
     expect(await handlePreToolUse(EVENT, CONFIG, deps)).toBe(0);
